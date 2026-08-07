@@ -3,8 +3,8 @@
 This repository contains the implementation for the Squirro Delivery Coding
 Challenge A. `nytimes_source.py` now loads the configured environment values,
 creates a reusable HTTP session, provides an authenticated Article Search
-request helper, and recursively flattens nested dictionaries and lists.
-Pagination and result batching remain the next implementation step.
+request helper, recursively flattens nested dictionaries and lists, and
+fetches paginated results in incremental output batches.
 
 ## Setup
 
@@ -46,10 +46,10 @@ Run the unit tests with:
 3. ~~Add a small, local recursive flattening function. Nested dictionaries use
    dot-separated keys such as `headline.main`; list values use indexed keys so
    no retrieved document fields are lost.~~
-4. Implement `getDataBatch(batch_size)` as a generator that requests Article
+4. ~~Implement `getDataBatch(batch_size)` as a generator that requests Article
    Search pages incrementally, flattens every document, preserves `_id`, and
    yields lists of at most `batch_size` records. Stop when the API returns no
-   more documents and handle the API's pagination limits explicitly.
+   more documents and handle the API's pagination limits explicitly.~~
 5. Implement a dynamic `getSchema` based on the flattened fields observed by
    the source, documenting the schema behavior for an empty result set.
 6. Add tests using mocked HTTP responses for flattening, pagination, batching,

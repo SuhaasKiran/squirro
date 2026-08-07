@@ -154,13 +154,56 @@ class NYTimesSource(object):
         :returns: One list for each batch. Each list contains dictionaries
             with the defined rows.
         """
-        # TODO: implement. This dummy implementation returns one batch of data.
-        yield [
-            {
-                "headline.main": "The main headline",
-                "_id": "1234",
-            }
-        ]
+        if not isinstance(batch_size, int) or isinstance(batch_size, bool):
+            raise ValueError("batch_size must be a positive integer")
+        if batch_size <= 0:
+            raise ValueError("batch_size must be a positive integer")
+
+        batch = []
+
+        # Article Search supports up to 100 pages. The API returns at most
+        # ten documents per page, so only one API page is held in memory at a
+        # time while output batches are yielded as soon as they are full.
+        for page in range(100):
+            response = self.request(page=page)
+            response.raise_for_status()
+            payload = response.json()
+
+            try:
+                api_response = payload["response"]
+                documents = api_response["docs"]
+            except (KeyError, TypeError) as exc:
+                raise ValueError("NYTimes response is missing response.docs") from exc
+
+            if not isinstance(documents, list):
+                raise ValueError("NYTimes response.docs must be a list")
+
+            for document in documents:
+                if not isinstance(document, Mapping):
+                    raise ValueError("NYTimes documents must be dictionaries")
+                batch.append(flatten_dict(document))
+                if len(batch) == batch_size:
+                    yield batch
+                    batch = []
+
+            if not documents:
+                break
+
+            metadata = api_response.get("meta", {})
+            hits = metadata.get("hits") if isinstance(metadata, Mapping) else None
+            offset = metadata.get("offset") if isinstance(metadata, Mapping) else None
+
+            # Prefer the API's total-hit metadata. The shorter-page fallback
+            # also makes the loader work with simple/mocked responses.
+            if (
+                isinstance(hits, int)
+                and isinstance(offset, int)
+                and offset + len(documents) >= hits
+            ) or len(documents) < self.page_size:
+                break
+
+        if batch:
+            yield batch
 
     def getSchema(self):
         """

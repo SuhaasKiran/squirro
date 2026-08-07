@@ -118,6 +118,110 @@ class NYTimesSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             NYTimesSource(env=env)
 
+    def test_get_data_batch_fetches_pages_and_yields_incrementally(self):
+        env = {**self.ENV, "NYTIMES_PAGE_SIZE": "3"}
+        source = NYTimesSource(env=env)
+        source.request = Mock(
+            side_effect=[
+                self._response(
+                    [
+                        {"_id": "1", "headline": {"main": "First"}},
+                        {"_id": "2", "headline": {"main": "Second"}},
+                        {"_id": "3", "headline": {"main": "Third"}},
+                    ],
+                    hits=5,
+                    offset=0,
+                ),
+                self._response(
+                    [
+                        {"_id": "4", "headline": {"main": "Fourth"}},
+                        {"_id": "5", "headline": {"main": "Fifth"}},
+                    ],
+                    hits=5,
+                    offset=3,
+                ),
+            ]
+        )
+
+        batches = source.getDataBatch(2)
+        self.assertFalse(source.request.called)
+
+        first_batch = next(batches)
+
+        self.assertEqual(
+            first_batch,
+            [
+                {"_id": "1", "headline.main": "First"},
+                {"_id": "2", "headline.main": "Second"},
+            ],
+        )
+        self.assertEqual(source.request.call_args_list[0].args, ())
+        self.assertEqual(source.request.call_args_list[0].kwargs, {"page": 0})
+
+        remaining_batches = list(batches)
+
+        self.assertEqual(
+            remaining_batches,
+            [
+                [
+                    {"_id": "3", "headline.main": "Third"},
+                    {"_id": "4", "headline.main": "Fourth"},
+                ],
+                [{"_id": "5", "headline.main": "Fifth"}],
+            ],
+        )
+        self.assertEqual(
+            source.request.call_args_list[1].kwargs,
+            {"page": 1},
+        )
+        self.assertEqual(source.request.call_count, 2)
+
+    def test_get_data_batch_stops_on_empty_page(self):
+        source = NYTimesSource(env=self.ENV)
+        source.request = Mock(return_value=self._response([], hits=0, offset=0))
+
+        self.assertEqual(list(source.getDataBatch(2)), [])
+        source.request.assert_called_once_with(page=0)
+
+    def test_get_data_batch_stops_on_short_page_without_metadata(self):
+        env = {**self.ENV, "NYTIMES_PAGE_SIZE": "3"}
+        source = NYTimesSource(env=env)
+        source.request = Mock(
+            return_value=self._response([{"_id": "1"}], include_metadata=False)
+        )
+
+        self.assertEqual(list(source.getDataBatch(2)), [[{"_id": "1"}]])
+        source.request.assert_called_once_with(page=0)
+
+    def test_get_data_batch_requires_positive_integer(self):
+        source = NYTimesSource(env=self.ENV)
+
+        with self.assertRaisesRegex(ValueError, "batch_size"):
+            list(source.getDataBatch(0))
+        with self.assertRaisesRegex(ValueError, "batch_size"):
+            list(source.getDataBatch("2"))
+
+    def test_get_data_batch_rejects_malformed_documents_response(self):
+        source = NYTimesSource(env=self.ENV)
+        source.request = Mock(return_value=self._response({}))
+
+        with self.assertRaisesRegex(ValueError, "response.docs"):
+            list(source.getDataBatch(2))
+
+    @staticmethod
+    def _response(documents, hits=None, offset=None, include_metadata=True):
+        response = Mock()
+        response.raise_for_status.return_value = None
+        api_response = {"docs": documents}
+        if include_metadata:
+            api_response["meta"] = {
+                key: value
+                for key, value in {"hits": hits, "offset": offset}.items()
+                if value is not None
+            }
+        response.json.return_value = {"response": api_response}
+        return response
+
 
 if __name__ == "__main__":
     unittest.main()
