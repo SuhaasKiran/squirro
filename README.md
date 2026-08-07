@@ -23,13 +23,37 @@ defaults and may be changed as the implementation develops. Article Search
 uses the API key; the app ID and API secret are retained as template fields
 but are not needed by this endpoint. Real credentials must not be committed.
 
-The starter can currently be run with:
+The source module can be run directly with:
 
 ```bash
 python nytimes_source.py
 ```
 
-It prints the appendix's dummy record until `getDataBatch` is implemented.
+For a user-friendly command-line interface, use `main.py` as described below.
+
+## Query real NYTimes results
+
+Use `main.py` to call the Article Search API. It reads the API key and default
+query from `.env`:
+
+```bash
+python main.py --query "Silicon Valley" --max-batches 1
+```
+
+Results are saved as a JSON array. To choose the output file:
+
+```bash
+python main.py \
+  --query "Silicon Valley" \
+  --batch-size 5 \
+  --max-batches 1 \
+  --output output/nytimes_results.json
+```
+
+`--max-batches` defaults to `1` to limit API usage. Use a larger value to
+fetch more pages/batches. The program prints only metadata: article count,
+elapsed time, output path, and error status. The API key and article contents
+are never printed.
 
 Run the unit tests with:
 
@@ -59,9 +83,9 @@ Run the unit tests with:
 
 ## Verification
 
-- Mocked unit tests: 18 passing.
-- Live smoke test: successful response with one record, `_id`, and 45
-  flattened fields.
+- Mocked unit tests: 20 passing.
+- Live CLI smoke test: 10 records saved as valid JSON; stdout contained only
+  article count, elapsed time, output path, and error status.
 
 ## Provided wheel
 
