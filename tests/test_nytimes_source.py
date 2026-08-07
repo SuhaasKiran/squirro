@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import Mock
 
+import requests
+
 from nytimes_source import NYTimesSource, flatten_dict
 
 
@@ -206,6 +208,24 @@ class NYTimesSourceTests(unittest.TestCase):
         source.request = Mock(return_value=self._response({}))
 
         with self.assertRaisesRegex(ValueError, "response.docs"):
+            list(source.getDataBatch(2))
+
+    def test_get_data_batch_propagates_http_errors(self):
+        source = NYTimesSource(env=self.ENV)
+        response = self._response([])
+        response.raise_for_status.side_effect = requests.HTTPError("rate limited")
+        source.request = Mock(return_value=response)
+
+        with self.assertRaises(requests.HTTPError):
+            list(source.getDataBatch(2))
+
+    def test_get_data_batch_propagates_invalid_json_errors(self):
+        source = NYTimesSource(env=self.ENV)
+        response = self._response([])
+        response.json.side_effect = ValueError("invalid JSON")
+        source.request = Mock(return_value=response)
+
+        with self.assertRaisesRegex(ValueError, "invalid JSON"):
             list(source.getDataBatch(2))
 
     def test_get_data_batch_preserves_all_fields_and_falls_back_to_uri_for_id(self):

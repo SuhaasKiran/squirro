@@ -52,10 +52,16 @@ Run the unit tests with:
    more documents and handle the API's pagination limits explicitly.~~
 5. ~~Implement a dynamic `getSchema` based on the flattened fields observed by
    the source, documenting the schema behavior for an empty result set.~~
-6. Add tests using mocked HTTP responses for flattening, pagination, batching,
-   dynamic schemas, malformed responses, HTTP failures, and an empty result.
-7. Run the tests and a small live smoke test with a valid API key, then update
-   this README with assumptions, usage, and verification results.
+6. ~~Add tests using mocked HTTP responses for flattening, pagination, batching,
+   dynamic schemas, malformed responses, HTTP failures, and an empty result.~~
+7. ~~Run the tests and a small live smoke test with a valid API key, then update
+   this README with assumptions, usage, and verification results.~~
+
+## Verification
+
+- Mocked unit tests: 18 passing.
+- Live smoke test: successful response with one record, `_id`, and 45
+  flattened fields.
 
 ## Provided wheel
 
