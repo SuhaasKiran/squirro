@@ -12,6 +12,10 @@ from dotenv import load_dotenv
 log = logging.getLogger(__name__)
 
 
+class NYTimesSourceError(RuntimeError):
+    """Raised when the NYTimes source cannot retrieve or process data."""
+
+
 def flatten_dict(value: Any, parent_key: str = "", separator: str = ".") -> dict[str, Any]:
     """Flatten nested dictionaries and lists into one dictionary.
 
@@ -101,7 +105,10 @@ class NYTimesSource(object):
         """Return a positive integer environment value or its default."""
         if not value:
             return default
-        parsed = int(value)
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Configuration values must be positive integers") from exc
         if parsed <= 0:
             raise ValueError("Configuration values must be positive integers")
         return parsed
@@ -135,29 +142,40 @@ class NYTimesSource(object):
         if self.query:
             request_params["q"] = self.query
         request_params.update(params)
-        return self.session.get(  # type: ignore[union-attr]
-            self.API_URL,
-            params=request_params,
-            timeout=self.request_timeout,
-        )
+        try:
+            return self.session.get(  # type: ignore[union-attr]
+                self.API_URL,
+                params=request_params,
+                timeout=self.request_timeout,
+            )
+        except requests.RequestException as exc:
+            raise NYTimesSourceError("NYTimes API request failed") from exc
 
     def disconnect(self):
         """Disconnect from the source."""
         if self.session is not None:
-            self.session.close()
+            try:
+                self.session.close()
+            except Exception as exc:  # pragma: no cover - unusual requests failure
+                log.warning("Could not close NYTimes HTTP session: %s", type(exc).__name__)
             self.session = None
         self._connected = False
 
     def _prepare_document(self, document: Mapping[str, Any]) -> dict[str, Any]:
         """Flatten a document, ensure an identifier, and update the schema."""
-        flattened = flatten_dict(document)
+        try:
+            flattened = flatten_dict(document)
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise NYTimesSourceError("Could not flatten NYTimes document") from exc
         document_id = (
             flattened.get("_id")
             or flattened.get("uri")
             or flattened.get("web_url")
         )
         if not document_id:
-            raise ValueError("NYTimes document has no _id, uri, or web_url")
+            raise NYTimesSourceError(
+                "NYTimes document has no _id, uri, or web_url"
+            )
 
         # Article Search normally supplies _id. The fallback keeps the loader
         # usable for documents that only expose uri or web_url.
@@ -183,22 +201,50 @@ class NYTimesSource(object):
         # ten documents per page, so only one API page is held in memory at a
         # time while output batches are yielded as soon as they are full.
         for page in range(100):
-            response = self.request(page=page)
-            response.raise_for_status()
-            payload = response.json()
+            try:
+                response = self.request(page=page)
+                response.raise_for_status()
+            except NYTimesSourceError:
+                raise
+            except requests.RequestException as exc:
+                raise NYTimesSourceError(
+                    f"NYTimes API request failed on page {page}"
+                ) from exc
+            except (AttributeError, TypeError) as exc:
+                raise NYTimesSourceError(
+                    f"NYTimes response could not be read on page {page}"
+                ) from exc
 
             try:
-                api_response = payload["response"]
-                documents = api_response["docs"]
-            except (KeyError, TypeError) as exc:
-                raise ValueError("NYTimes response is missing response.docs") from exc
+                payload = response.json()
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise NYTimesSourceError(
+                    f"NYTimes response was not valid JSON on page {page}"
+                ) from exc
+
+            if not isinstance(payload, Mapping):
+                raise NYTimesSourceError(
+                    f"NYTimes response was not an object on page {page}"
+                )
+
+            api_response = payload.get("response")
+            if not isinstance(api_response, Mapping):
+                raise NYTimesSourceError(
+                    f"NYTimes response is missing response.docs on page {page}"
+                )
+
+            documents = api_response.get("docs")
 
             if not isinstance(documents, list):
-                raise ValueError("NYTimes response.docs must be a list")
+                raise NYTimesSourceError(
+                    f"NYTimes response.docs must be a list on page {page}"
+                )
 
             for document in documents:
                 if not isinstance(document, Mapping):
-                    raise ValueError("NYTimes documents must be dictionaries")
+                    raise NYTimesSourceError(
+                        f"NYTimes document must be an object on page {page}"
+                    )
                 batch.append(self._prepare_document(document))
                 if len(batch) == batch_size:
                     yield batch

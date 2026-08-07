@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import requests
 
-from nytimes_source import NYTimesSource, flatten_dict
+from nytimes_source import NYTimesSource, NYTimesSourceError, flatten_dict
 
 
 class FlattenDictTests(unittest.TestCase):
@@ -207,7 +207,7 @@ class NYTimesSourceTests(unittest.TestCase):
         source = NYTimesSource(env=self.ENV)
         source.request = Mock(return_value=self._response({}))
 
-        with self.assertRaisesRegex(ValueError, "response.docs"):
+        with self.assertRaisesRegex(NYTimesSourceError, "response.docs"):
             list(source.getDataBatch(2))
 
     def test_get_data_batch_propagates_http_errors(self):
@@ -216,7 +216,7 @@ class NYTimesSourceTests(unittest.TestCase):
         response.raise_for_status.side_effect = requests.HTTPError("rate limited")
         source.request = Mock(return_value=response)
 
-        with self.assertRaises(requests.HTTPError):
+        with self.assertRaises(NYTimesSourceError):
             list(source.getDataBatch(2))
 
     def test_get_data_batch_propagates_invalid_json_errors(self):
@@ -225,7 +225,7 @@ class NYTimesSourceTests(unittest.TestCase):
         response.json.side_effect = ValueError("invalid JSON")
         source.request = Mock(return_value=response)
 
-        with self.assertRaisesRegex(ValueError, "invalid JSON"):
+        with self.assertRaisesRegex(NYTimesSourceError, "valid JSON"):
             list(source.getDataBatch(2))
 
     def test_get_data_batch_preserves_all_fields_and_falls_back_to_uri_for_id(self):
@@ -268,7 +268,7 @@ class NYTimesSourceTests(unittest.TestCase):
             return_value=self._response([{"headline": {"main": "No ID"}}])
         )
 
-        with self.assertRaisesRegex(ValueError, "no _id"):
+        with self.assertRaisesRegex(NYTimesSourceError, "no _id"):
             list(source.getDataBatch(2))
 
     def test_get_schema_is_the_sorted_union_of_observed_flattened_fields(self):

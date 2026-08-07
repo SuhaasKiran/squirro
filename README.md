@@ -83,9 +83,18 @@ Run the unit tests with:
 
 ## Verification
 
-- Mocked unit tests: 20 passing.
+- Mocked unit tests: 31 passing, including the dedicated error-handling suite
+  in `tests/test_nytimes_error_handling.py`.
 - Live CLI smoke test: 10 records saved as valid JSON; stdout contained only
   article count, elapsed time, output path, and error status.
+
+## Error handling
+
+Configuration and argument errors fail with a clear `ValueError`. Network,
+HTTP, invalid-JSON, malformed-response, and invalid-document failures are
+wrapped in `NYTimesSourceError` with page context where applicable. Error
+messages do not include API keys or response bodies. Empty API results are
+handled as a successful run with zero records.
 
 ## Provided wheel
 
