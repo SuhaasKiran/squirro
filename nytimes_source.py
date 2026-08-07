@@ -4,6 +4,7 @@ import argparse
 import logging
 import os
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -14,6 +15,13 @@ log = logging.getLogger(__name__)
 
 class NYTimesSourceError(RuntimeError):
     """Raised when the NYTimes source cannot retrieve or process data."""
+
+
+def _add_flattened_value(flattened: dict[str, Any], key: str, value: Any) -> None:
+    """Add a flattened value without silently overwriting another field."""
+    if key in flattened:
+        raise ValueError(f"Flattening key collision: {key}")
+    flattened[key] = value
 
 
 def flatten_dict(value: Any, parent_key: str = "", separator: str = ".") -> dict[str, Any]:
@@ -33,42 +41,36 @@ def flatten_dict(value: Any, parent_key: str = "", separator: str = ".") -> dict
 
     if isinstance(value, Mapping):
         if not value and parent_key:
-            flattened[parent_key] = {}
+            _add_flattened_value(flattened, parent_key, {})
             return flattened
 
         for key, child in value.items():
             child_key = f"{parent_key}{separator}{key}" if parent_key else str(key)
             if isinstance(child, (Mapping, list)):
                 nested = flatten_dict(child, child_key, separator)
-                if nested:
-                    flattened.update(nested)
-                else:
-                    # Preserve empty dictionaries and lists instead of
-                    # silently dropping fields from the source document.
-                    flattened[child_key] = child
+                for nested_key, nested_value in nested.items():
+                    _add_flattened_value(flattened, nested_key, nested_value)
             else:
-                flattened[child_key] = child
+                _add_flattened_value(flattened, child_key, child)
         return flattened
 
     if isinstance(value, list):
         if not value and parent_key:
-            flattened[parent_key] = []
+            _add_flattened_value(flattened, parent_key, [])
             return flattened
 
         for index, child in enumerate(value):
             child_key = f"{parent_key}{separator}{index}" if parent_key else str(index)
             if isinstance(child, (Mapping, list)):
                 nested = flatten_dict(child, child_key, separator)
-                if nested:
-                    flattened.update(nested)
-                else:
-                    flattened[child_key] = child
+                for nested_key, nested_value in nested.items():
+                    _add_flattened_value(flattened, nested_key, nested_value)
             else:
-                flattened[child_key] = child
+                _add_flattened_value(flattened, child_key, child)
         return flattened
 
     if parent_key:
-        flattened[parent_key] = value
+        _add_flattened_value(flattened, parent_key, value)
     return flattened
 
 
@@ -85,7 +87,7 @@ class NYTimesSource(object):
         values are read from the environment and the local ``.env`` file.
         """
         if env is None:
-            load_dotenv()
+            load_dotenv(Path(__file__).resolve().with_name(".env"))
             env = os.environ
 
         self.api_key = env.get("NYTIMES_API_KEY", "").strip()
@@ -95,6 +97,9 @@ class NYTimesSource(object):
         self.page_size = self._positive_int(env.get("NYTIMES_PAGE_SIZE"), 10)
         self.request_timeout = self._positive_int(
             env.get("NYTIMES_REQUEST_TIMEOUT"), 30
+        )
+        self.max_pages = self._required_positive_int(
+            env.get("NYTIMES_MAX_PAGES"), "NYTIMES_MAX_PAGES"
         )
         self.session: requests.Session | None = requests.Session()
         self._schema_fields: set[str] = set()
@@ -113,10 +118,19 @@ class NYTimesSource(object):
             raise ValueError("Configuration values must be positive integers")
         return parsed
 
+    @classmethod
+    def _required_positive_int(cls, value: str | None, name: str) -> int:
+        """Return a required positive integer environment value."""
+        if not value:
+            raise ValueError(f"{name} must be configured")
+        return cls._positive_int(value, 0)
+
     def connect(self, inc_column=None, max_inc_value=None):
         """Connect to the source."""
         if not self.api_key:
             raise ValueError("NYTIMES_API_KEY must be configured")
+        if not self.query:
+            raise ValueError("NYTIMES_QUERY must be configured")
 
         if self.session is None:
             self.session = requests.Session()
@@ -180,7 +194,6 @@ class NYTimesSource(object):
         # Article Search normally supplies _id. The fallback keeps the loader
         # usable for documents that only expose uri or web_url.
         flattened["_id"] = document_id
-        self._schema_fields.update(flattened)
         return flattened
 
     def getDataBatch(self, batch_size):
@@ -195,12 +208,13 @@ class NYTimesSource(object):
         if batch_size <= 0:
             raise ValueError("batch_size must be a positive integer")
 
+        self._schema_fields.clear()
+        seen_ids = set()
         batch = []
 
-        # Article Search supports up to 100 pages. The API returns at most
-        # ten documents per page, so only one API page is held in memory at a
-        # time while output batches are yielded as soon as they are full.
-        for page in range(100):
+        # Only one API page is held in memory at a time while output batches
+        # are yielded as soon as they are full.
+        for page in range(self.max_pages):
             try:
                 response = self.request(page=page)
                 response.raise_for_status()
@@ -245,7 +259,15 @@ class NYTimesSource(object):
                     raise NYTimesSourceError(
                         f"NYTimes document must be an object on page {page}"
                     )
-                batch.append(self._prepare_document(document))
+                prepared_document = self._prepare_document(document)
+                document_id = prepared_document["_id"]
+                if document_id in seen_ids:
+                    log.debug("Skipping duplicate NYTimes document: %s", document_id)
+                    continue
+
+                seen_ids.add(document_id)
+                self._schema_fields.update(prepared_document)
+                batch.append(prepared_document)
                 if len(batch) == batch_size:
                     yield batch
                     batch = []
@@ -253,18 +275,45 @@ class NYTimesSource(object):
             if not documents:
                 break
 
-            metadata = api_response.get("meta", {})
+            metadata = api_response.get("meta")
             hits = metadata.get("hits") if isinstance(metadata, Mapping) else None
             offset = metadata.get("offset") if isinstance(metadata, Mapping) else None
 
-            # Prefer the API's total-hit metadata. The shorter-page fallback
-            # also makes the loader work with simple/mocked responses.
-            if (
-                isinstance(hits, int)
-                and isinstance(offset, int)
-                and offset + len(documents) >= hits
-            ) or len(documents) < self.page_size:
+            # Use the API's result metadata when it is valid. A short page is
+            # not sufficient evidence that loading is complete because the
+            # configured output/page-size value may not match the API page
+            # size. If metadata is missing, continue until an empty page or
+            # the 100-page safety limit is reached.
+            metadata_is_valid = (
+                type(hits) is int
+                and type(offset) is int
+                and hits >= 0
+                and offset >= 0
+            )
+            if metadata_is_valid and offset + len(documents) >= hits:
                 break
+            if not metadata_is_valid:
+                log.warning(
+                    "NYTimes pagination metadata missing or invalid on page %s; "
+                    "continuing until an empty page or configured maximum",
+                    page,
+                )
+        else:
+            if (
+                type(hits) is int
+                and type(offset) is int
+                and hits >= 0
+                and offset >= 0
+                and offset + len(documents) < hits
+            ):
+                raise NYTimesSourceError(
+                    "NYTimes result set exceeds the configured maximum page limit "
+                    f"({self.max_pages})"
+                )
+            raise NYTimesSourceError(
+                "NYTimes pagination reached the configured maximum page limit "
+                f"({self.max_pages}) before completion could be confirmed"
+            )
 
         if batch:
             yield batch

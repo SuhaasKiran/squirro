@@ -18,7 +18,8 @@ python -m pip install -r requirements.txt
 ```
 
 Copy `.env.example` to `.env` if needed, then set `NYTIMES_API_KEY` to an API
-key from the New York Times Developer Portal. The other values are starter
+key from the New York Times Developer Portal and set `NYTIMES_MAX_PAGES` to
+the maximum number of pages you want to request. The other values are starter
 defaults and may be changed as the implementation develops. Article Search
 uses the API key; the app ID and API secret are retained as template fields
 but are not needed by this endpoint. Real credentials must not be committed.
@@ -55,6 +56,11 @@ fetch more pages/batches. The program prints only metadata: article count,
 elapsed time, output path, and error status. The API key and article contents
 are never printed.
 
+Set `NYTIMES_MAX_PAGES` in `.env` to configure the maximum number of API pages
+the loader may request. There is no hard-coded page limit. If the limit is
+reached before `hits` and `offset` confirm completion, the loader raises an
+error instead of silently returning partial results.
+
 Run the unit tests with:
 
 ```bash
@@ -83,7 +89,7 @@ Run the unit tests with:
 
 ## Verification
 
-- Mocked unit tests: 31 passing, including the dedicated error-handling suite
+- Mocked unit tests: 42 passing, including the dedicated error-handling suite
   in `tests/test_nytimes_error_handling.py`.
 - Live CLI smoke test: 10 records saved as valid JSON; stdout contained only
   article count, elapsed time, output path, and error status.
@@ -108,12 +114,21 @@ Challenge A, so it is intentionally not included in `requirements.txt`.
 
 - The NYTimes API key is supplied through the environment and is never stored
   in source code.
+- `NYTIMES_QUERY` must be non-empty, and `.env` is loaded relative to the
+  source module rather than the current working directory.
 - Article Search results are read from the API's `response.docs` collection.
 - Each record preserves all flattened fields and has `_id`; if the API record
   lacks `_id`, `uri` or `web_url` is used as a stable fallback.
+- Flattening collisions are treated as errors instead of silently overwriting
+  one source field with another.
 - `getSchema()` returns the sorted union of flattened fields observed so far;
-  it returns an empty list before any documents are processed.
+  it resets when a new `getDataBatch()` load starts and returns an empty list
+  before any documents are processed.
 - Flattening is deterministic, uses dot-separated paths, and includes nested
   dictionary and list elements without a third-party flattening package.
 - The loader is incremental at the API-page and output-batch level; it does
   not load all available articles before yielding the first batch.
+- Pagination uses valid API `meta.hits` and `meta.offset` values to determine
+  completion. Missing metadata falls back to an empty-page check and the
+  configured `NYTIMES_MAX_PAGES` safety limit; it does not rely on
+  `NYTIMES_PAGE_SIZE`.

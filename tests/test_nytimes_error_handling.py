@@ -1,7 +1,11 @@
 import unittest
+import os
+from pathlib import Path
 from unittest.mock import Mock
+from unittest.mock import patch
 
 import requests
+import nytimes_source
 
 from nytimes_source import NYTimesSource, NYTimesSourceError
 
@@ -12,13 +16,29 @@ class NYTimesErrorHandlingTests(unittest.TestCase):
         "NYTIMES_QUERY": "test query",
         "NYTIMES_PAGE_SIZE": "10",
         "NYTIMES_REQUEST_TIMEOUT": "15",
+        "NYTIMES_MAX_PAGES": "100",
     }
 
     def test_missing_api_key_is_rejected(self):
-        source = NYTimesSource(env={})
+        source = NYTimesSource(env={"NYTIMES_MAX_PAGES": "100"})
 
         with self.assertRaisesRegex(ValueError, "NYTIMES_API_KEY"):
             source.connect()
+
+    def test_blank_query_is_rejected(self):
+        source = NYTimesSource(env={**self.ENV, "NYTIMES_QUERY": "  "})
+
+        with self.assertRaisesRegex(ValueError, "NYTIMES_QUERY"):
+            source.connect()
+
+    def test_env_file_path_is_relative_to_source_module(self):
+        with patch("nytimes_source.load_dotenv") as load_dotenv:
+            with patch.dict(os.environ, self.ENV, clear=False):
+                NYTimesSource()
+
+        load_dotenv.assert_called_once_with(
+            Path(nytimes_source.__file__).resolve().with_name(".env")
+        )
 
     def test_invalid_numeric_configuration_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -92,6 +112,23 @@ class NYTimesErrorHandlingTests(unittest.TestCase):
         source.request = Mock(return_value=self._response([{"headline": {}}]))
 
         with self.assertRaisesRegex(NYTimesSourceError, "no _id"):
+            list(source.getDataBatch(2))
+
+    def test_document_with_flattening_collision_is_rejected(self):
+        source = NYTimesSource(env=self.ENV)
+        source.request = Mock(
+            return_value=self._response(
+                [
+                    {
+                        "_id": "1",
+                        "headline.main": "First",
+                        "headline": {"main": "Second"},
+                    }
+                ]
+            )
+        )
+
+        with self.assertRaisesRegex(NYTimesSourceError, "Could not flatten"):
             list(source.getDataBatch(2))
 
     def test_empty_results_are_not_treated_as_an_error(self):

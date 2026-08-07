@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import requests
 
@@ -49,6 +49,10 @@ class FlattenDictTests(unittest.TestCase):
             {"keywords": [], "headline": {}},
         )
 
+    def test_rejects_flattening_key_collisions(self):
+        with self.assertRaisesRegex(ValueError, "Flattening key collision: a.b"):
+            flatten_dict({"a.b": 1, "a": {"b": 2}})
+
 
 class NYTimesSourceTests(unittest.TestCase):
     ENV = {
@@ -58,6 +62,7 @@ class NYTimesSourceTests(unittest.TestCase):
         "NYTIMES_QUERY": "Silicon Valley",
         "NYTIMES_PAGE_SIZE": "10",
         "NYTIMES_REQUEST_TIMEOUT": "15",
+        "NYTIMES_MAX_PAGES": "100",
     }
 
     def test_loads_configuration_from_environment_mapping(self):
@@ -69,6 +74,7 @@ class NYTimesSourceTests(unittest.TestCase):
         self.assertEqual(source.query, "Silicon Valley")
         self.assertEqual(source.page_size, 10)
         self.assertEqual(source.request_timeout, 15)
+        self.assertEqual(source.max_pages, 100)
 
     def test_connect_configures_and_reuses_http_session(self):
         source = NYTimesSource(env=self.ENV)
@@ -109,7 +115,9 @@ class NYTimesSourceTests(unittest.TestCase):
         )
 
     def test_connect_requires_api_key(self):
-        source = NYTimesSource(env={"NYTIMES_QUERY": "test"})
+        source = NYTimesSource(
+            env={"NYTIMES_QUERY": "test", "NYTIMES_MAX_PAGES": "100"}
+        )
 
         with self.assertRaisesRegex(ValueError, "NYTIMES_API_KEY"):
             source.connect()
@@ -120,8 +128,41 @@ class NYTimesSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             NYTimesSource(env=env)
 
+    def test_requires_max_pages_configuration(self):
+        env = {key: value for key, value in self.ENV.items() if key != "NYTIMES_MAX_PAGES"}
+
+        with self.assertRaisesRegex(ValueError, "NYTIMES_MAX_PAGES"):
+            NYTimesSource(env=env)
+
+    def test_rejects_result_set_larger_than_configured_page_limit(self):
+        env = {**self.ENV, "NYTIMES_MAX_PAGES": "1"}
+        source = NYTimesSource(env=env)
+        source.request = Mock(
+            return_value=self._response(
+                [{"_id": "1"}],
+                hits=2,
+                offset=0,
+            )
+        )
+
+        with self.assertRaisesRegex(NYTimesSourceError, "maximum page limit"):
+            list(source.getDataBatch(1))
+
+    def test_rejects_unconfirmed_completion_when_metadata_is_missing(self):
+        env = {**self.ENV, "NYTIMES_MAX_PAGES": "1"}
+        source = NYTimesSource(env=env)
+        source.request = Mock(
+            return_value=self._response(
+                [{"_id": "1"}],
+                include_metadata=False,
+            )
+        )
+
+        with self.assertRaisesRegex(NYTimesSourceError, "completion"):
+            list(source.getDataBatch(1))
+
     def test_get_data_batch_fetches_pages_and_yields_incrementally(self):
-        env = {**self.ENV, "NYTIMES_PAGE_SIZE": "3"}
+        env = {**self.ENV, "NYTIMES_PAGE_SIZE": "10"}
         source = NYTimesSource(env=env)
         source.request = Mock(
             side_effect=[
@@ -186,14 +227,85 @@ class NYTimesSourceTests(unittest.TestCase):
         source.request.assert_called_once_with(page=0)
 
     def test_get_data_batch_stops_on_short_page_without_metadata(self):
-        env = {**self.ENV, "NYTIMES_PAGE_SIZE": "3"}
+        env = {**self.ENV, "NYTIMES_PAGE_SIZE": "10"}
         source = NYTimesSource(env=env)
         source.request = Mock(
-            return_value=self._response([{"_id": "1"}], include_metadata=False)
+            side_effect=[
+                self._response([{"_id": "1"}], include_metadata=False),
+                self._response([], hits=1, offset=1),
+            ]
         )
 
         self.assertEqual(list(source.getDataBatch(2)), [[{"_id": "1"}]])
-        source.request.assert_called_once_with(page=0)
+        self.assertEqual(
+            source.request.call_args_list,
+            [call(page=0), call(page=1)],
+        )
+
+    def test_get_data_batch_warns_when_pagination_metadata_is_missing(self):
+        source = NYTimesSource(env=self.ENV)
+        source.request = Mock(
+            side_effect=[
+                self._response([{"_id": "1"}], include_metadata=False),
+                self._response([], hits=1, offset=1),
+            ]
+        )
+
+        with self.assertLogs("nytimes_source", level="WARNING") as logs:
+            list(source.getDataBatch(2))
+
+        self.assertIn("pagination metadata missing or invalid", logs.output[0])
+
+    def test_get_data_batch_uses_hits_and_offset_for_short_pages(self):
+        source = NYTimesSource(env=self.ENV)
+        source.request = Mock(
+            side_effect=[
+                self._response(
+                    [{"_id": "1"}, {"_id": "2"}, {"_id": "3"}],
+                    hits=5,
+                    offset=0,
+                ),
+                self._response(
+                    [{"_id": "4"}, {"_id": "5"}],
+                    hits=5,
+                    offset=3,
+                ),
+            ]
+        )
+
+        self.assertEqual(
+            list(source.getDataBatch(10)),
+            [[
+                {"_id": "1"},
+                {"_id": "2"},
+                {"_id": "3"},
+                {"_id": "4"},
+                {"_id": "5"},
+            ]],
+        )
+        self.assertEqual(source.request.call_count, 2)
+
+    def test_get_data_batch_skips_duplicate_ids_across_pages(self):
+        source = NYTimesSource(env=self.ENV)
+        source.request = Mock(
+            side_effect=[
+                self._response(
+                    [{"_id": "1"}],
+                    hits=3,
+                    offset=0,
+                ),
+                self._response(
+                    [{"_id": "1"}, {"_id": "2"}],
+                    hits=3,
+                    offset=1,
+                ),
+            ]
+        )
+
+        self.assertEqual(
+            list(source.getDataBatch(10)),
+            [[{"_id": "1"}, {"_id": "2"}]],
+        )
 
     def test_get_data_batch_requires_positive_integer(self):
         source = NYTimesSource(env=self.ENV)
@@ -299,6 +411,31 @@ class NYTimesSourceTests(unittest.TestCase):
             source.getSchema(),
             ["_id", "abstract", "byline.original", "headline.main"],
         )
+
+    def test_schema_resets_for_a_new_query_load(self):
+        source = NYTimesSource(env=self.ENV)
+        source.request = Mock(
+            side_effect=[
+                self._response(
+                    [{"_id": "1", "headline": {"main": "AI"}}],
+                    hits=1,
+                    offset=0,
+                ),
+                self._response(
+                    [{"_id": "2", "byline": {"original": "Jane Doe"}}],
+                    hits=1,
+                    offset=0,
+                ),
+            ]
+        )
+
+        list(source.getDataBatch(10))
+        self.assertEqual(source.getSchema(), ["_id", "headline.main"])
+
+        source.query = "another query"
+        list(source.getDataBatch(10))
+
+        self.assertEqual(source.getSchema(), ["_id", "byline.original"])
 
     @staticmethod
     def _response(documents, hits=None, offset=None, include_metadata=True):
