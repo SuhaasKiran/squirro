@@ -1,0 +1,76 @@
+# Challenge A — NYTimes data loader
+
+This repository contains the implementation for the Squirro Delivery Coding
+Challenge A. `nytimes_source.py` now loads the configured environment values,
+creates a reusable HTTP session, provides an authenticated Article Search
+request helper, and recursively flattens nested dictionaries and lists.
+Pagination and result batching remain the next implementation step.
+
+## Setup
+
+Use Python 3.11 or newer, create a virtual environment, and install the
+dependencies:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Copy `.env.example` to `.env` if needed, then set `NYTIMES_API_KEY` to an API
+key from the New York Times Developer Portal. The other values are starter
+defaults and may be changed as the implementation develops. Article Search
+uses the API key; the app ID and API secret are retained as template fields
+but are not needed by this endpoint. Real credentials must not be committed.
+
+The starter can currently be run with:
+
+```bash
+python nytimes_source.py
+```
+
+It prints the appendix's dummy record until `getDataBatch` is implemented.
+
+Run the unit tests with:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+## Implementation plan
+
+1. ~~Confirm the Article Search API contract and configure the API key, query,
+   request timeout, and optional date filters from environment variables.~~
+2. ~~Implement `connect` and `disconnect` with a reusable HTTP session and
+   clear configuration/error logging.~~
+3. ~~Add a small, local recursive flattening function. Nested dictionaries use
+   dot-separated keys such as `headline.main`; list values use indexed keys so
+   no retrieved document fields are lost.~~
+4. Implement `getDataBatch(batch_size)` as a generator that requests Article
+   Search pages incrementally, flattens every document, preserves `_id`, and
+   yields lists of at most `batch_size` records. Stop when the API returns no
+   more documents and handle the API's pagination limits explicitly.
+5. Implement a dynamic `getSchema` based on the flattened fields observed by
+   the source, documenting the schema behavior for an empty result set.
+6. Add tests using mocked HTTP responses for flattening, pagination, batching,
+   dynamic schemas, malformed responses, HTTP failures, and an empty result.
+7. Run the tests and a small live smoke test with a valid API key, then update
+   this README with assumptions, usage, and verification results.
+
+## Provided wheel
+
+`resources/squirro_toolbox-3.15.5-py3-none-any (1) (1).whl` is the
+`squirro.toolbox` Python package supplied for the later GenAI/custom-tool
+exercise (Challenge C). It contains Squirro internal helpers and a long list
+of dependencies; it is not required for the NYTimes Article Search loader in
+Challenge A, so it is intentionally not included in `requirements.txt`.
+
+## Assumptions to document in the final submission
+
+- The NYTimes API key is supplied through the environment and is never stored
+  in source code.
+- Article Search results are read from the API's `response.docs` collection.
+- Flattening is deterministic, uses dot-separated paths, and includes nested
+  dictionary and list elements without a third-party flattening package.
+- The loader is incremental at the API-page and output-batch level; it does
+  not load all available articles before yielding the first batch.

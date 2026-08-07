@@ -1,0 +1,197 @@
+"""NYTimes source starter for the Squirro Delivery Hiring Coding Challenge."""
+
+import argparse
+import logging
+import os
+from collections.abc import Mapping
+from typing import Any
+
+import requests
+from dotenv import load_dotenv
+
+log = logging.getLogger(__name__)
+
+
+def flatten_dict(value: Any, parent_key: str = "", separator: str = ".") -> dict[str, Any]:
+    """Flatten nested dictionaries and lists into one dictionary.
+
+    Dictionary keys are joined with ``separator``. List items use their
+    numeric index, so every value remains addressable and no third-party
+    flattening package is needed.
+
+    Examples:
+        ``{"headline": {"main": "News"}}`` becomes
+        ``{"headline.main": "News"}``.
+        ``{"keywords": [{"value": "AI"}]}`` becomes
+        ``{"keywords.0.value": "AI"}``.
+    """
+    flattened: dict[str, Any] = {}
+
+    if isinstance(value, Mapping):
+        if not value and parent_key:
+            flattened[parent_key] = {}
+            return flattened
+
+        for key, child in value.items():
+            child_key = f"{parent_key}{separator}{key}" if parent_key else str(key)
+            if isinstance(child, (Mapping, list)):
+                nested = flatten_dict(child, child_key, separator)
+                if nested:
+                    flattened.update(nested)
+                else:
+                    # Preserve empty dictionaries and lists instead of
+                    # silently dropping fields from the source document.
+                    flattened[child_key] = child
+            else:
+                flattened[child_key] = child
+        return flattened
+
+    if isinstance(value, list):
+        if not value and parent_key:
+            flattened[parent_key] = []
+            return flattened
+
+        for index, child in enumerate(value):
+            child_key = f"{parent_key}{separator}{index}" if parent_key else str(index)
+            if isinstance(child, (Mapping, list)):
+                nested = flatten_dict(child, child_key, separator)
+                if nested:
+                    flattened.update(nested)
+                else:
+                    flattened[child_key] = child
+            else:
+                flattened[child_key] = child
+        return flattened
+
+    if parent_key:
+        flattened[parent_key] = value
+    return flattened
+
+
+class NYTimesSource(object):
+    """A data loader plugin for the NY Times API."""
+
+    API_URL = "https://api.nytimes.com/svc/search/v2/articlesearch.json"
+
+    def __init__(self, env: Mapping[str, str] | None = None):
+        """Load configuration and prepare a reusable HTTP session.
+
+        ``env`` is optional and exists primarily to make configuration easy
+        to test without changing the process environment. In normal use,
+        values are read from the environment and the local ``.env`` file.
+        """
+        if env is None:
+            load_dotenv()
+            env = os.environ
+
+        self.api_key = env.get("NYTIMES_API_KEY", "").strip()
+        self.app_id = env.get("NYTIMES_APP_ID", "").strip()
+        self.api_secret = env.get("NYTIMES_API_SECRET", "").strip()
+        self.query = env.get("NYTIMES_QUERY", "").strip()
+        self.page_size = self._positive_int(env.get("NYTIMES_PAGE_SIZE"), 10)
+        self.request_timeout = self._positive_int(
+            env.get("NYTIMES_REQUEST_TIMEOUT"), 30
+        )
+        self.session: requests.Session | None = requests.Session()
+        self._connected = False
+
+    @staticmethod
+    def _positive_int(value: str | None, default: int) -> int:
+        """Return a positive integer environment value or its default."""
+        if not value:
+            return default
+        parsed = int(value)
+        if parsed <= 0:
+            raise ValueError("Configuration values must be positive integers")
+        return parsed
+
+    def connect(self, inc_column=None, max_inc_value=None):
+        """Connect to the source."""
+        if not self.api_key:
+            raise ValueError("NYTIMES_API_KEY must be configured")
+
+        if self.session is None:
+            self.session = requests.Session()
+        self.session.headers.update(
+            {
+                "Accept": "application/json",
+                "User-Agent": "squirro-nytimes-challenge/1.0",
+            }
+        )
+        self._connected = True
+        log.debug("Incremental Column: %r", inc_column)
+        log.debug("Incremental Last Value: %r", max_inc_value)
+
+    def request(self, **params):
+        """Make one authenticated Article Search request.
+
+        Pagination and response processing belong in ``getDataBatch``. This
+        small helper centralizes authentication, the configured query, and
+        timeout handling while reusing the same session.
+        """
+        self.connect()
+        request_params = {"api-key": self.api_key}
+        if self.query:
+            request_params["q"] = self.query
+        request_params.update(params)
+        return self.session.get(  # type: ignore[union-attr]
+            self.API_URL,
+            params=request_params,
+            timeout=self.request_timeout,
+        )
+
+    def disconnect(self):
+        """Disconnect from the source."""
+        if self.session is not None:
+            self.session.close()
+            self.session = None
+        self._connected = False
+
+    def getDataBatch(self, batch_size):
+        """
+        Generator - get data from the source in batches.
+
+        :returns: One list for each batch. Each list contains dictionaries
+            with the defined rows.
+        """
+        # TODO: implement. This dummy implementation returns one batch of data.
+        yield [
+            {
+                "headline.main": "The main headline",
+                "_id": "1234",
+            }
+        ]
+
+    def getSchema(self):
+        """
+        Return the schema of the dataset.
+
+        :returns: A list containing the names of the columns retrieved from
+            the source.
+        """
+        schema = [
+            "title",
+            "body",
+            "created_at",
+            "id",
+            "summary",
+            "abstract",
+            "keywords",
+        ]
+        return schema
+
+
+if __name__ == "__main__":
+    source = NYTimesSource()
+
+    # This looks like an argparse dependency, but Namespace is just a simple
+    # way to create an object holding attributes.
+    source.args = argparse.Namespace(
+        api_key=source.api_key,
+        query=source.query,
+    )
+
+    for idx, batch in enumerate(source.getDataBatch(10)):
+        print(f"{idx} Batch of {len(batch)} items")
+        for item in batch:
+            print(f"   - {item['_id']} - {item['headline.main']}")
