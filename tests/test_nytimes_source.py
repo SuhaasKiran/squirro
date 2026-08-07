@@ -208,6 +208,78 @@ class NYTimesSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "response.docs"):
             list(source.getDataBatch(2))
 
+    def test_get_data_batch_preserves_all_fields_and_falls_back_to_uri_for_id(self):
+        source = NYTimesSource(env=self.ENV)
+        source.request = Mock(
+            return_value=self._response(
+                [
+                    {
+                        "uri": "nyt://article/123",
+                        "web_url": "https://example.com/article",
+                        "headline": {"main": "A headline"},
+                        "keywords": [{"value": "technology"}],
+                    }
+                ],
+                hits=1,
+                offset=0,
+            )
+        )
+
+        batches = list(source.getDataBatch(10))
+
+        self.assertEqual(
+            batches,
+            [
+                [
+                    {
+                        "uri": "nyt://article/123",
+                        "web_url": "https://example.com/article",
+                        "headline.main": "A headline",
+                        "keywords.0.value": "technology",
+                        "_id": "nyt://article/123",
+                    }
+                ]
+            ],
+        )
+
+    def test_get_data_batch_rejects_document_without_stable_id(self):
+        source = NYTimesSource(env=self.ENV)
+        source.request = Mock(
+            return_value=self._response([{"headline": {"main": "No ID"}}])
+        )
+
+        with self.assertRaisesRegex(ValueError, "no _id"):
+            list(source.getDataBatch(2))
+
+    def test_get_schema_is_the_sorted_union_of_observed_flattened_fields(self):
+        source = NYTimesSource(env=self.ENV)
+        self.assertEqual(source.getSchema(), [])
+        source.request = Mock(
+            return_value=self._response(
+                [
+                    {
+                        "_id": "1",
+                        "headline": {"main": "First"},
+                        "abstract": "Summary",
+                    },
+                    {
+                        "_id": "2",
+                        "headline": {"main": "Second"},
+                        "byline": {"original": "Jane Doe"},
+                    },
+                ],
+                hits=2,
+                offset=0,
+            )
+        )
+
+        list(source.getDataBatch(10))
+
+        self.assertEqual(
+            source.getSchema(),
+            ["_id", "abstract", "byline.original", "headline.main"],
+        )
+
     @staticmethod
     def _response(documents, hits=None, offset=None, include_metadata=True):
         response = Mock()

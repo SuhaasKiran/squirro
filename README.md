@@ -50,8 +50,8 @@ Run the unit tests with:
    Search pages incrementally, flattens every document, preserves `_id`, and
    yields lists of at most `batch_size` records. Stop when the API returns no
    more documents and handle the API's pagination limits explicitly.~~
-5. Implement a dynamic `getSchema` based on the flattened fields observed by
-   the source, documenting the schema behavior for an empty result set.
+5. ~~Implement a dynamic `getSchema` based on the flattened fields observed by
+   the source, documenting the schema behavior for an empty result set.~~
 6. Add tests using mocked HTTP responses for flattening, pagination, batching,
    dynamic schemas, malformed responses, HTTP failures, and an empty result.
 7. Run the tests and a small live smoke test with a valid API key, then update
@@ -70,6 +70,10 @@ Challenge A, so it is intentionally not included in `requirements.txt`.
 - The NYTimes API key is supplied through the environment and is never stored
   in source code.
 - Article Search results are read from the API's `response.docs` collection.
+- Each record preserves all flattened fields and has `_id`; if the API record
+  lacks `_id`, `uri` or `web_url` is used as a stable fallback.
+- `getSchema()` returns the sorted union of flattened fields observed so far;
+  it returns an empty list before any documents are processed.
 - Flattening is deterministic, uses dot-separated paths, and includes nested
   dictionary and list elements without a third-party flattening package.
 - The loader is incremental at the API-page and output-batch level; it does

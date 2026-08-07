@@ -93,6 +93,7 @@ class NYTimesSource(object):
             env.get("NYTIMES_REQUEST_TIMEOUT"), 30
         )
         self.session: requests.Session | None = requests.Session()
+        self._schema_fields: set[str] = set()
         self._connected = False
 
     @staticmethod
@@ -147,6 +148,23 @@ class NYTimesSource(object):
             self.session = None
         self._connected = False
 
+    def _prepare_document(self, document: Mapping[str, Any]) -> dict[str, Any]:
+        """Flatten a document, ensure an identifier, and update the schema."""
+        flattened = flatten_dict(document)
+        document_id = (
+            flattened.get("_id")
+            or flattened.get("uri")
+            or flattened.get("web_url")
+        )
+        if not document_id:
+            raise ValueError("NYTimes document has no _id, uri, or web_url")
+
+        # Article Search normally supplies _id. The fallback keeps the loader
+        # usable for documents that only expose uri or web_url.
+        flattened["_id"] = document_id
+        self._schema_fields.update(flattened)
+        return flattened
+
     def getDataBatch(self, batch_size):
         """
         Generator - get data from the source in batches.
@@ -181,7 +199,7 @@ class NYTimesSource(object):
             for document in documents:
                 if not isinstance(document, Mapping):
                     raise ValueError("NYTimes documents must be dictionaries")
-                batch.append(flatten_dict(document))
+                batch.append(self._prepare_document(document))
                 if len(batch) == batch_size:
                     yield batch
                     batch = []
@@ -207,21 +225,12 @@ class NYTimesSource(object):
 
     def getSchema(self):
         """
-        Return the schema of the dataset.
+        Return the fields observed in the flattened documents.
 
-        :returns: A list containing the names of the columns retrieved from
-            the source.
+        :returns: A sorted list of flattened field names. It is empty before
+            any documents have been processed.
         """
-        schema = [
-            "title",
-            "body",
-            "created_at",
-            "id",
-            "summary",
-            "abstract",
-            "keywords",
-        ]
-        return schema
+        return sorted(self._schema_fields)
 
 
 if __name__ == "__main__":
