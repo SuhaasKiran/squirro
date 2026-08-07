@@ -1,4 +1,5 @@
 .env
+output/
 .venv/
 __pycache__/
 *.py[cod]
