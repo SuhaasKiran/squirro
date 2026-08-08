@@ -3,6 +3,7 @@
 import argparse
 import logging
 import os
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -94,12 +95,18 @@ class NYTimesSource(object):
         self.app_id = env.get("NYTIMES_APP_ID", "").strip()
         self.api_secret = env.get("NYTIMES_API_SECRET", "").strip()
         self.query = env.get("NYTIMES_QUERY", "").strip()
-        self.page_size = self._positive_int(env.get("NYTIMES_PAGE_SIZE"), 10)
+        self.batch_size = self._positive_int(env.get("NYTIMES_BATCH_SIZE"), 10)
         self.request_timeout = self._positive_int(
             env.get("NYTIMES_REQUEST_TIMEOUT"), 30
         )
         self.max_pages = self._required_positive_int(
             env.get("NYTIMES_MAX_PAGES"), "NYTIMES_MAX_PAGES"
+        )
+        self.max_retries = self._required_non_negative_int(
+            env.get("NYTIMES_MAX_RETRIES"), "NYTIMES_MAX_RETRIES"
+        )
+        self.retry_backoff = self._required_non_negative_float(
+            env.get("NYTIMES_RETRY_BACKOFF"), "NYTIMES_RETRY_BACKOFF"
         )
         self.session: requests.Session | None = requests.Session()
         self._schema_fields: set[str] = set()
@@ -124,6 +131,30 @@ class NYTimesSource(object):
         if not value:
             raise ValueError(f"{name} must be configured")
         return cls._positive_int(value, 0)
+
+    @staticmethod
+    def _required_non_negative_int(value: str | None, name: str) -> int:
+        if not value:
+            raise ValueError(f"{name} must be configured")
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be a non-negative integer") from exc
+        if parsed < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+        return parsed
+
+    @staticmethod
+    def _required_non_negative_float(value: str | None, name: str) -> float:
+        if not value:
+            raise ValueError(f"{name} must be configured")
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be a non-negative number") from exc
+        if parsed < 0:
+            raise ValueError(f"{name} must be a non-negative number")
+        return parsed
 
     def connect(self, inc_column=None, max_inc_value=None):
         """Connect to the source."""
@@ -156,14 +187,34 @@ class NYTimesSource(object):
         if self.query:
             request_params["q"] = self.query
         request_params.update(params)
-        try:
-            return self.session.get(  # type: ignore[union-attr]
-                self.API_URL,
-                params=request_params,
-                timeout=self.request_timeout,
-            )
-        except requests.RequestException as exc:
-            raise NYTimesSourceError("NYTimes API request failed") from exc
+
+        for retry_number in range(self.max_retries + 1):
+            try:
+                response = self.session.get(  # type: ignore[union-attr]
+                    self.API_URL,
+                    params=request_params,
+                    timeout=self.request_timeout,
+                )
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                if retry_number >= self.max_retries:
+                    raise NYTimesSourceError("NYTimes API request failed") from exc
+                time.sleep(self.retry_backoff * (2**retry_number))
+                continue
+            except requests.RequestException as exc:
+                raise NYTimesSourceError("NYTimes API request failed") from exc
+
+            status_code = getattr(response, "status_code", None)
+            if status_code == 429 or (
+                isinstance(status_code, int) and 500 <= status_code < 600
+            ):
+                if retry_number >= self.max_retries:
+                    raise NYTimesSourceError(
+                        "NYTimes API request failed after configured retries"
+                    )
+                time.sleep(self.retry_backoff * (2**retry_number))
+                continue
+
+            return response
 
     def disconnect(self):
         """Disconnect from the source."""

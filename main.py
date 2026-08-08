@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import re
 import time
+from datetime import datetime
 from pathlib import Path
 
 from nytimes_source import NYTimesSource
@@ -41,15 +43,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--output",
-        default="nytimes_results.json",
-        help="Output JSON file (default: nytimes_results.json).",
+        help="Output JSON file. Defaults to output/<query>_<timestamp>.json.",
     )
     return parser
 
 
+def default_output_path(query: str) -> Path:
+    """Build a timestamped output path from the search query."""
+    safe_query = re.sub(r"[^A-Za-z0-9]+", "_", query).strip("_") or "nytimes"
+    timestamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
+    return Path("output") / f"{timestamp}_{safe_query}.json"
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    output_path = Path(args.output)
+    output_path = Path(args.output) if args.output else None
     results = []
     error = None
     source = None
@@ -62,7 +70,10 @@ def main(argv=None) -> int:
         if args.api_key:
             source.api_key = args.api_key
 
-        batch_size = args.batch_size or source.page_size
+        if output_path is None:
+            output_path = default_output_path(source.query)
+
+        batch_size = args.batch_size or source.batch_size
         for batch_number, batch in enumerate(
             source.getDataBatch(batch_size), start=1
         ):
@@ -79,6 +90,8 @@ def main(argv=None) -> int:
             source.disconnect()
 
     if error is None:
+        if output_path is None:
+            output_path = default_output_path(args.query or "nytimes")
         try:
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_text(
@@ -91,7 +104,7 @@ def main(argv=None) -> int:
     elapsed_seconds = time.perf_counter() - started_at
     print(f"Articles retrieved: {len(results)}")
     print(f"Elapsed time: {elapsed_seconds:.2f} seconds")
-    print(f"Output file: {output_path}")
+    print(f"Output file: {output_path or 'not created'}")
     print(f"Errors: {error or 'none'}")
 
     return 1 if error else 0

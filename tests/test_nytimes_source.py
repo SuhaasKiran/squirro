@@ -60,9 +60,11 @@ class NYTimesSourceTests(unittest.TestCase):
         "NYTIMES_APP_ID": "test-app-id",
         "NYTIMES_API_SECRET": "test-secret",
         "NYTIMES_QUERY": "Silicon Valley",
-        "NYTIMES_PAGE_SIZE": "10",
+        "NYTIMES_BATCH_SIZE": "10",
         "NYTIMES_REQUEST_TIMEOUT": "15",
         "NYTIMES_MAX_PAGES": "100",
+        "NYTIMES_MAX_RETRIES": "3",
+        "NYTIMES_RETRY_BACKOFF": "1",
     }
 
     def test_loads_configuration_from_environment_mapping(self):
@@ -72,9 +74,11 @@ class NYTimesSourceTests(unittest.TestCase):
         self.assertEqual(source.app_id, "test-app-id")
         self.assertEqual(source.api_secret, "test-secret")
         self.assertEqual(source.query, "Silicon Valley")
-        self.assertEqual(source.page_size, 10)
+        self.assertEqual(source.batch_size, 10)
         self.assertEqual(source.request_timeout, 15)
         self.assertEqual(source.max_pages, 100)
+        self.assertEqual(source.max_retries, 3)
+        self.assertEqual(source.retry_backoff, 1.0)
 
     def test_connect_configures_and_reuses_http_session(self):
         source = NYTimesSource(env=self.ENV)
@@ -116,14 +120,19 @@ class NYTimesSourceTests(unittest.TestCase):
 
     def test_connect_requires_api_key(self):
         source = NYTimesSource(
-            env={"NYTIMES_QUERY": "test", "NYTIMES_MAX_PAGES": "100"}
+            env={
+                "NYTIMES_QUERY": "test",
+                "NYTIMES_MAX_PAGES": "100",
+                "NYTIMES_MAX_RETRIES": "3",
+                "NYTIMES_RETRY_BACKOFF": "1",
+            }
         )
 
         with self.assertRaisesRegex(ValueError, "NYTIMES_API_KEY"):
             source.connect()
 
     def test_rejects_non_positive_integer_configuration(self):
-        env = {**self.ENV, "NYTIMES_PAGE_SIZE": "0"}
+        env = {**self.ENV, "NYTIMES_BATCH_SIZE": "0"}
 
         with self.assertRaises(ValueError):
             NYTimesSource(env=env)
@@ -162,7 +171,7 @@ class NYTimesSourceTests(unittest.TestCase):
             list(source.getDataBatch(1))
 
     def test_get_data_batch_fetches_pages_and_yields_incrementally(self):
-        env = {**self.ENV, "NYTIMES_PAGE_SIZE": "10"}
+        env = {**self.ENV, "NYTIMES_BATCH_SIZE": "10"}
         source = NYTimesSource(env=env)
         source.request = Mock(
             side_effect=[
@@ -227,7 +236,7 @@ class NYTimesSourceTests(unittest.TestCase):
         source.request.assert_called_once_with(page=0)
 
     def test_get_data_batch_stops_on_short_page_without_metadata(self):
-        env = {**self.ENV, "NYTIMES_PAGE_SIZE": "10"}
+        env = {**self.ENV, "NYTIMES_BATCH_SIZE": "10"}
         source = NYTimesSource(env=env)
         source.request = Mock(
             side_effect=[

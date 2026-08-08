@@ -14,13 +14,21 @@ class NYTimesErrorHandlingTests(unittest.TestCase):
     ENV = {
         "NYTIMES_API_KEY": "test-key",
         "NYTIMES_QUERY": "test query",
-        "NYTIMES_PAGE_SIZE": "10",
+        "NYTIMES_BATCH_SIZE": "10",
         "NYTIMES_REQUEST_TIMEOUT": "15",
         "NYTIMES_MAX_PAGES": "100",
+        "NYTIMES_MAX_RETRIES": "3",
+        "NYTIMES_RETRY_BACKOFF": "1",
     }
 
     def test_missing_api_key_is_rejected(self):
-        source = NYTimesSource(env={"NYTIMES_MAX_PAGES": "100"})
+        source = NYTimesSource(
+            env={
+                "NYTIMES_MAX_PAGES": "100",
+                "NYTIMES_MAX_RETRIES": "3",
+                "NYTIMES_RETRY_BACKOFF": "1",
+            }
+        )
 
         with self.assertRaisesRegex(ValueError, "NYTIMES_API_KEY"):
             source.connect()
@@ -42,7 +50,7 @@ class NYTimesErrorHandlingTests(unittest.TestCase):
 
     def test_invalid_numeric_configuration_is_rejected(self):
         with self.assertRaises(ValueError):
-            NYTimesSource(env={**self.ENV, "NYTIMES_PAGE_SIZE": "not-a-number"})
+            NYTimesSource(env={**self.ENV, "NYTIMES_BATCH_SIZE": "not-a-number"})
 
     def test_network_error_is_wrapped_without_exposing_credentials(self):
         source = NYTimesSource(env=self.ENV)
@@ -54,6 +62,81 @@ class NYTimesErrorHandlingTests(unittest.TestCase):
 
         self.assertEqual(str(context.exception), "NYTimes API request failed")
         self.assertNotIn(self.ENV["NYTIMES_API_KEY"], str(context.exception))
+
+    def test_connection_error_is_retried(self):
+        source = NYTimesSource(env=self.ENV)
+        source.session = Mock()
+        response = self._response([], hits=0, offset=0)
+        response.status_code = 200
+        source.session.get.side_effect = [requests.ConnectionError(), response]
+
+        with patch("nytimes_source.time.sleep") as sleep:
+            result = source.request()
+
+        self.assertIs(result, response)
+        self.assertEqual(source.session.get.call_count, 2)
+        sleep.assert_called_once_with(1.0)
+
+    def test_timeout_is_retried(self):
+        source = NYTimesSource(env=self.ENV)
+        source.session = Mock()
+        response = self._response([], hits=0, offset=0)
+        response.status_code = 200
+        source.session.get.side_effect = [requests.Timeout(), response]
+
+        with patch("nytimes_source.time.sleep") as sleep:
+            result = source.request()
+
+        self.assertIs(result, response)
+        self.assertEqual(source.session.get.call_count, 2)
+        sleep.assert_called_once_with(1.0)
+
+    def test_transient_http_statuses_are_retried(self):
+        for status_code in (429, 500, 503):
+            with self.subTest(status_code=status_code):
+                source = NYTimesSource(env=self.ENV)
+                source.session = Mock()
+                failed_response = self._response([])
+                failed_response.status_code = status_code
+                success_response = self._response([], hits=0, offset=0)
+                success_response.status_code = 200
+                source.session.get.side_effect = [
+                    failed_response,
+                    success_response,
+                ]
+
+                with patch("nytimes_source.time.sleep") as sleep:
+                    result = source.request()
+
+                self.assertIs(result, success_response)
+                self.assertEqual(source.session.get.call_count, 2)
+                sleep.assert_called_once_with(1.0)
+
+    def test_retry_limit_is_respected(self):
+        source = NYTimesSource(env=self.ENV)
+        source.session = Mock()
+        source.session.get.side_effect = [requests.Timeout()] * 4
+
+        with patch("nytimes_source.time.sleep") as sleep:
+            with self.assertRaises(NYTimesSourceError):
+                source.request()
+
+        self.assertEqual(source.session.get.call_count, 4)
+        self.assertEqual(sleep.call_count, 3)
+
+    def test_non_transient_http_status_is_not_retried(self):
+        source = NYTimesSource(env=self.ENV)
+        source.session = Mock()
+        response = self._response([])
+        response.status_code = 400
+        source.session.get.return_value = response
+
+        with patch("nytimes_source.time.sleep") as sleep:
+            result = source.request()
+
+        self.assertIs(result, response)
+        source.session.get.assert_called_once()
+        sleep.assert_not_called()
 
     def test_http_error_is_wrapped_with_page_context(self):
         source = NYTimesSource(env=self.ENV)
