@@ -4,6 +4,13 @@ This project implements the Squirro Delivery Coding Challenge A. It retrieves
 articles from the New York Times Article Search API and returns flattened
 Python dictionaries in incremental batches.
 
+## Clone
+
+```bash
+git clone https://github.com/SuhaasKiran/squirro.git
+cd squirro
+```
+
 ## Setup
 
 ```bash
